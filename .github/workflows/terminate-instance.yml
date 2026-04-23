@@ -1,0 +1,62 @@
+name: 🔴 Terminate EC2 Instance
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type "terminate" to confirm. THIS IS IRREVERSIBLE.'
+        required: true
+        default: ''
+
+jobs:
+  terminate-ec2:
+    name: Terminate EC2 Instance
+    runs-on: ubuntu-latest
+
+    # Safety gate — must type "terminate" exactly
+    if: github.event.inputs.confirm == 'terminate'
+
+    steps:
+
+      # ✅ Step 1: Authenticate with AWS
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      # ✅ Step 2: Show what we are about to terminate
+      - name: Show Instance Details
+        run: |
+          echo "============================================"
+          echo "⚠️  TERMINATING INSTANCE — THIS CANNOT BE UNDONE"
+          echo "============================================"
+          aws ec2 describe-instances \
+            --instance-ids ${{ vars.EC2_INSTANCE_ID }} \
+            --query 'Reservations[0].Instances[0].{ID:InstanceId,State:State.Name,Type:InstanceType,IP:PublicIpAddress}' \
+            --output table
+
+      # ✅ Step 3: Terminate the instance
+      - name: Terminate Instance
+        run: |
+          echo "Terminating instance ${{ vars.EC2_INSTANCE_ID }}..."
+          aws ec2 terminate-instances \
+            --instance-ids ${{ vars.EC2_INSTANCE_ID }}
+
+      # ✅ Step 4: Wait until fully terminated
+      - name: Wait for Termination
+        run: |
+          echo "Waiting for termination to complete..."
+          aws ec2 wait instance-terminated \
+            --instance-ids ${{ vars.EC2_INSTANCE_ID }}
+
+          echo "============================================"
+          echo "✅ Instance Terminated Successfully!"
+          echo "Instance ID : ${{ vars.EC2_INSTANCE_ID }}"
+          echo "💰 All EC2 charges stopped"
+          echo "⚠️  Remember to delete EBS volumes if no longer needed"
+          echo "============================================"
+          echo ""
+          echo "👉 CLEANUP: Remove EC2_INSTANCE_ID from GitHub Variables"
+          echo "   Repo → Settings → Variables → Delete EC2_INSTANCE_ID"

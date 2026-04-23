@@ -1,0 +1,81 @@
+name: 🚀 Create EC2 Instance
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type "create" to confirm launching a new instance'
+        required: true
+        default: ''
+
+jobs:
+  create-ec2:
+    name: Launch EC2 t2.medium Instance
+    runs-on: ubuntu-latest
+
+    # Only proceed if user typed "create"
+    if: github.event.inputs.confirm == 'create'
+
+    steps:
+
+      # ✅ Step 1: Authenticate with AWS using your GitHub Secrets
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      # ✅ Step 2: Launch the EC2 t2.medium instance (On-Demand, persistent)
+      - name: Launch EC2 Instance
+        id: launch
+        run: |
+          INSTANCE_ID=$(aws ec2 run-instances \
+            --image-id ami-0c02fb55956c7d316 \
+            --instance-type t2.medium \
+            --key-name ${{ secrets.EC2_KEY_PAIR_NAME }} \
+            --security-groups ec2-manage-sg \
+            --tag-specifications \
+              'ResourceType=instance,Tags=[{Key=Name,Value=ec2-manage},{Key=Project,Value=ec2-manage}]' \
+            --query 'Instances[0].InstanceId' \
+            --output text)
+
+          echo "Instance launched: $INSTANCE_ID"
+          echo "instance_id=$INSTANCE_ID" >> $GITHUB_OUTPUT
+
+      # ✅ Step 3: Wait until the instance is fully running
+      - name: Wait for Instance to be Running
+        run: |
+          echo "Waiting for instance to reach 'running' state..."
+          aws ec2 wait instance-running \
+            --instance-ids ${{ steps.launch.outputs.instance_id }}
+          echo "Instance is now running!"
+
+      # ✅ Step 4: Fetch and display the public IP
+      - name: Get Public IP
+        id: get-ip
+        run: |
+          PUBLIC_IP=$(aws ec2 describe-instances \
+            --instance-ids ${{ steps.launch.outputs.instance_id }} \
+            --query 'Reservations[0].Instances[0].PublicIpAddress' \
+            --output text)
+
+          echo "Public IP: $PUBLIC_IP"
+          echo "public_ip=$PUBLIC_IP" >> $GITHUB_OUTPUT
+
+      # ✅ Step 5: Print summary — SAVE THESE VALUES
+      - name: Print Summary
+        run: |
+          echo "============================================"
+          echo "✅ EC2 Instance Created Successfully!"
+          echo "============================================"
+          echo "Instance ID : ${{ steps.launch.outputs.instance_id }}"
+          echo "Public IP   : ${{ steps.get-ip.outputs.public_ip }}"
+          echo "Region      : us-east-1"
+          echo "Type        : t2.medium"
+          echo "============================================"
+          echo "👉 NEXT STEP: Save the Instance ID above"
+          echo "   Go to: Repo Settings → Variables → New Variable"
+          echo "   Name : EC2_INSTANCE_ID"
+          echo "   Value: ${{ steps.launch.outputs.instance_id }}"
+          echo "============================================"

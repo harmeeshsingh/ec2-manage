@@ -1,0 +1,130 @@
+name: ⚙️ Run Platform Pipeline
+
+on:
+  workflow_dispatch:
+    inputs:
+      pipeline_script:
+        description: 'Script to run on EC2 (default: run-pipeline.sh)'
+        required: false
+        default: 'run-pipeline.sh'
+      stop_after:
+        description: 'Stop instance after pipeline? (yes/no)'
+        required: true
+        default: 'yes'
+
+jobs:
+  run-pipeline:
+    name: Run Pipeline on EC2
+    runs-on: ubuntu-latest
+
+    steps:
+
+      # ✅ Step 1: Authenticate with AWS
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      # ✅ Step 2: Start the instance if it's stopped
+      - name: Start Instance if Stopped
+        id: start
+        run: |
+          STATE=$(aws ec2 describe-instances \
+            --instance-ids ${{ vars.EC2_INSTANCE_ID }} \
+            --query 'Reservations[0].Instances[0].State.Name' \
+            --output text)
+
+          echo "Current state: $STATE"
+
+          if [ "$STATE" == "stopped" ]; then
+            echo "Starting instance..."
+            aws ec2 start-instances --instance-ids ${{ vars.EC2_INSTANCE_ID }}
+            aws ec2 wait instance-running --instance-ids ${{ vars.EC2_INSTANCE_ID }}
+            echo "started=true" >> $GITHUB_OUTPUT
+          else
+            echo "Instance already running."
+            echo "started=false" >> $GITHUB_OUTPUT
+          fi
+
+      # ✅ Step 3: Get the current public IP (changes after each start)
+      - name: Get Public IP
+        id: get-ip
+        run: |
+          # Wait a few seconds for IP assignment
+          sleep 10
+
+          PUBLIC_IP=$(aws ec2 describe-instances \
+            --instance-ids ${{ vars.EC2_INSTANCE_ID }} \
+            --query 'Reservations[0].Instances[0].PublicIpAddress' \
+            --output text)
+
+          echo "Public IP: $PUBLIC_IP"
+          echo "public_ip=$PUBLIC_IP" >> $GITHUB_OUTPUT
+
+      # ✅ Step 4: Checkout repo so scripts are available
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      # ✅ Step 5: Copy scripts to EC2 instance
+      - name: Copy Scripts to EC2
+        run: |
+          # Save the private key from GitHub Secret to a temp file
+          echo "${{ secrets.EC2_PRIVATE_KEY }}" > /tmp/ec2-key.pem
+          chmod 600 /tmp/ec2-key.pem
+
+          # Copy the scripts folder to EC2
+          scp -o StrictHostKeyChecking=no \
+              -i /tmp/ec2-key.pem \
+              -r ./scripts \
+              ec2-user@${{ steps.get-ip.outputs.public_ip }}:~/
+
+          echo "Scripts copied to EC2 successfully"
+
+      # ✅ Step 6: SSH into EC2 and run your pipeline
+      - name: Run Pipeline on EC2
+        uses: appleboy/ssh-action@v1.0.0
+        with:
+          host: ${{ steps.get-ip.outputs.public_ip }}
+          username: ec2-user
+          key: ${{ secrets.EC2_PRIVATE_KEY }}
+          # Timeout after 60 minutes
+          command_timeout: 60m
+          script: |
+            echo "============================================"
+            echo "🚀 Starting Platform Pipeline"
+            echo "Script: ${{ github.event.inputs.pipeline_script }}"
+            echo "Time  : $(date)"
+            echo "============================================"
+
+            # Make script executable and run it
+            chmod +x ~/scripts/${{ github.event.inputs.pipeline_script }}
+            ~/scripts/${{ github.event.inputs.pipeline_script }}
+
+            echo "============================================"
+            echo "✅ Pipeline Completed!"
+            echo "Time: $(date)"
+            echo "============================================"
+
+      # ✅ Step 7: Stop instance after pipeline (if user chose yes)
+      - name: Stop Instance After Pipeline
+        if: github.event.inputs.stop_after == 'yes'
+        run: |
+          echo "Stopping instance to save costs..."
+          aws ec2 stop-instances \
+            --instance-ids ${{ vars.EC2_INSTANCE_ID }}
+
+          aws ec2 wait instance-stopped \
+            --instance-ids ${{ vars.EC2_INSTANCE_ID }}
+
+          echo "============================================"
+          echo "✅ Instance Stopped — Billing Paused"
+          echo "============================================"
+
+      # ✅ Step 8: Cleanup temp key file
+      - name: Cleanup
+        if: always()
+        run: |
+          rm -f /tmp/ec2-key.pem
+          echo "Temp key file removed"

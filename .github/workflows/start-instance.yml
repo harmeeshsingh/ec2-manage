@@ -1,0 +1,69 @@
+name: ▶️ Start EC2 Instance
+
+on:
+  workflow_dispatch:
+
+jobs:
+  start-ec2:
+    name: Start EC2 Instance
+    runs-on: ubuntu-latest
+
+    steps:
+
+      # ✅ Step 1: Authenticate with AWS
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      # ✅ Step 2: Check current state before starting
+      - name: Check Instance State
+        id: check-state
+        run: |
+          STATE=$(aws ec2 describe-instances \
+            --instance-ids ${{ vars.EC2_INSTANCE_ID }} \
+            --query 'Reservations[0].Instances[0].State.Name' \
+            --output text)
+
+          echo "Current state: $STATE"
+          echo "state=$STATE" >> $GITHUB_OUTPUT
+
+      # ✅ Step 3: Start the instance (only if stopped)
+      - name: Start Instance
+        if: steps.check-state.outputs.state == 'stopped'
+        run: |
+          echo "Starting instance ${{ vars.EC2_INSTANCE_ID }}..."
+          aws ec2 start-instances \
+            --instance-ids ${{ vars.EC2_INSTANCE_ID }}
+
+      # ✅ Step 4: Skip if already running
+      - name: Already Running
+        if: steps.check-state.outputs.state == 'running'
+        run: |
+          echo "⚠️ Instance is already running. No action needed."
+
+      # ✅ Step 5: Wait until running
+      - name: Wait for Running State
+        if: steps.check-state.outputs.state == 'stopped'
+        run: |
+          echo "Waiting for instance to reach 'running' state..."
+          aws ec2 wait instance-running \
+            --instance-ids ${{ vars.EC2_INSTANCE_ID }}
+          echo "Instance is now running!"
+
+      # ✅ Step 6: Get and display the public IP
+      - name: Get Public IP
+        run: |
+          PUBLIC_IP=$(aws ec2 describe-instances \
+            --instance-ids ${{ vars.EC2_INSTANCE_ID }} \
+            --query 'Reservations[0].Instances[0].PublicIpAddress' \
+            --output text)
+
+          echo "============================================"
+          echo "✅ Instance Started!"
+          echo "Instance ID : ${{ vars.EC2_INSTANCE_ID }}"
+          echo "Public IP   : $PUBLIC_IP"
+          echo "SSH Command : ssh -i your-key.pem ec2-user@$PUBLIC_IP"
+          echo "============================================"

@@ -1,0 +1,60 @@
+name: ⏹️ Stop EC2 Instance
+
+on:
+  workflow_dispatch:
+
+jobs:
+  stop-ec2:
+    name: Stop EC2 Instance
+    runs-on: ubuntu-latest
+
+    steps:
+
+      # ✅ Step 1: Authenticate with AWS
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      # ✅ Step 2: Check current state before stopping
+      - name: Check Instance State
+        id: check-state
+        run: |
+          STATE=$(aws ec2 describe-instances \
+            --instance-ids ${{ vars.EC2_INSTANCE_ID }} \
+            --query 'Reservations[0].Instances[0].State.Name' \
+            --output text)
+
+          echo "Current state: $STATE"
+          echo "state=$STATE" >> $GITHUB_OUTPUT
+
+      # ✅ Step 3: Stop the instance (only if running)
+      - name: Stop Instance
+        if: steps.check-state.outputs.state == 'running'
+        run: |
+          echo "Stopping instance ${{ vars.EC2_INSTANCE_ID }}..."
+          aws ec2 stop-instances \
+            --instance-ids ${{ vars.EC2_INSTANCE_ID }}
+
+      # ✅ Step 4: Skip if already stopped
+      - name: Already Stopped
+        if: steps.check-state.outputs.state == 'stopped'
+        run: |
+          echo "⚠️ Instance is already stopped. No action needed."
+
+      # ✅ Step 5: Wait until fully stopped
+      - name: Wait for Stopped State
+        if: steps.check-state.outputs.state == 'running'
+        run: |
+          echo "Waiting for instance to reach 'stopped' state..."
+          aws ec2 wait instance-stopped \
+            --instance-ids ${{ vars.EC2_INSTANCE_ID }}
+
+          echo "============================================"
+          echo "✅ Instance Stopped Successfully!"
+          echo "Instance ID : ${{ vars.EC2_INSTANCE_ID }}"
+          echo "💰 Billing paused — you are NOT being charged"
+          echo "   (EBS storage charges still apply)"
+          echo "============================================"
